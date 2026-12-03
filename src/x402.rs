@@ -116,7 +116,7 @@ pub struct PaymentParams<'a> {
     pub accepted_json: Option<&'a str>,
 }
 
-/// Creates an x402 payment header for EIP-3009 token transfers
+/// Reserves budget under the local policy and creates an x402 EIP-3009 header.
 ///
 /// # Arguments
 /// * `chain_id` - Chain ID of the configured network (caller must validate
@@ -142,14 +142,25 @@ pub async fn create_payment(
 ) -> Result<String> {
     // Get current network name from config (for v1 envelope / CAIP-2 mapping)
     let cfg = crate::evm::load_network().await?;
-    let network = cfg.network.clone();
+    if crate::evm::chain_id_for_network(&cfg.network)? != chain_id {
+        anyhow::bail!("wallet network changed; no payment was authorized");
+    }
+    crate::payment_policy::reserve(
+        wallet.address(),
+        chain_id,
+        params.token_addr.parse()?,
+        params.pay_to.parse()?,
+        parse_amount(params.amount)?,
+    )?;
 
-    build_payment(wallet, chain_id, &network, params).await
+    build_payment(wallet, chain_id, &cfg.network, params).await
 }
 
+/// Low-level signer: does not enforce a local payment policy or budget.
+/// Use `create_payment` for caller-supplied payment requirements.
 /// Builds and signs an x402 payment header without any network access
 /// (chain_id and network are passed in). This is the fully testable core;
-/// `create_payment` is only a thin RPC/config wrapper around it.
+/// `create_payment` checks the configured network and reserves local budget first.
 pub async fn build_payment(
     wallet: &PrivateKeySigner,
     chain_id: u64,
@@ -160,14 +171,7 @@ pub async fn build_payment(
     let payer = wallet.address();
     let pay_to_addr: Address = params.pay_to.parse()?;
     let token: Address = params.token_addr.parse()?;
-    // Decimal-only parsing: alloy's FromStr would accept 0x-prefixed values,
-    // which the CLI contract rejects. Empty string keeps the documented
-    // legacy behavior of signing a zero-value payment.
-    let value = if params.amount.is_empty() {
-        U256::ZERO
-    } else {
-        U256::from_str_radix(params.amount, 10)?
-    };
+    let value = parse_amount(params.amount)?;
 
     // EIP-712 domain parameters (must match token contract)
     let token_name = params.token_name.unwrap_or("USD Coin");
@@ -266,6 +270,15 @@ pub async fn build_payment(
     let b64 =
         base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(&payment_header)?);
     Ok(b64)
+}
+
+/// Keep the signing core's legacy decimal/empty behavior; the policy rejects zero.
+fn parse_amount(amount: &str) -> Result<U256> {
+    if amount.is_empty() {
+        Ok(U256::ZERO)
+    } else {
+        Ok(U256::from_str_radix(amount, 10)?)
+    }
 }
 
 /// Returns current Unix timestamp in seconds
