@@ -5,3 +5,5 @@ pub mod evm;
 pub mod store;
 pub mod utils;
 pub mod x402;
+
+mod payment_policy;

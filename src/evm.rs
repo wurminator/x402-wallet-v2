@@ -109,7 +109,11 @@ pub async fn load_network() -> Result<NetCfg> {
 
 /// Get chain ID for configured network
 pub async fn chain_id() -> Result<u64> {
-    Ok(match load_network().await?.network.as_str() {
+    chain_id_for_network(&load_network().await?.network)
+}
+
+pub(crate) fn chain_id_for_network(network: &str) -> Result<u64> {
+    Ok(match network {
         "ethereum" => 1u64,
         "base" => 8453u64,
         "base-sepolia" => 84532u64,
@@ -138,7 +142,7 @@ async fn rpc_url_and_expected_chain() -> Result<(Url, String, u64)> {
         .rpc
         .get(&net)
         .ok_or_else(|| anyhow!("no RPC configured for network: {}", net))?;
-    let expected_chain = chain_id().await?;
+    let expected_chain = chain_id_for_network(&net)?;
     let url = Url::parse(url)?;
     // Validated at egress too: covers configs written before this check
     // existed and hand-edited config.json files (see ADR-0005).

@@ -18,6 +18,10 @@ use x402_wallet::{evm, store, x402};
     long_about = "A command-line wallet for creating x402 payments and managing EVM accounts on Ethereum, Base, Polygon, and Base Sepolia networks."
 )]
 struct Cli {
+    /// Explicit, trusted dotenv file to use as the wallet key source
+    #[arg(long, global = true)]
+    wallet_dotenv: Option<PathBuf>,
+
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -121,7 +125,7 @@ async fn main() -> Result<()> {
         Cmd::WalletInit { dotenv, keystore } => store::init_wallet(dotenv, keystore).await,
 
         Cmd::WalletAddress => {
-            let ctx = store::load_wallet_context().await?;
+            let ctx = store::load_wallet_context_from(cli.wallet_dotenv.as_deref()).await?;
             println!("{:#x}", ctx.address);
             Ok(())
         }
@@ -137,7 +141,7 @@ async fn main() -> Result<()> {
 
         Cmd::Balance { erc20 } => {
             let provider = evm::http_provider().await?;
-            let ctx = store::load_wallet_context().await?;
+            let ctx = store::load_wallet_context_from(cli.wallet_dotenv.as_deref()).await?;
 
             if let Some(token) = erc20 {
                 let bal = evm::erc20_balance(&provider, &ctx.address, &token).await?;
@@ -150,7 +154,7 @@ async fn main() -> Result<()> {
         }
 
         Cmd::SendEth { to, eth } => {
-            let ctx = store::load_wallet_context().await?;
+            let ctx = store::load_wallet_context_from(cli.wallet_dotenv.as_deref()).await?;
             let client = evm::provider_with_wallet(ctx.wallet).await?;
             let tx_hash = evm::send_eth(client, &to, &eth).await?;
             println!("Transaction hash: {}", tx_hash);
@@ -158,7 +162,7 @@ async fn main() -> Result<()> {
         }
 
         Cmd::SendErc20 { token, to, amount } => {
-            let ctx = store::load_wallet_context().await?;
+            let ctx = store::load_wallet_context_from(cli.wallet_dotenv.as_deref()).await?;
             let client = evm::provider_with_wallet(ctx.wallet).await?;
             let tx_hash = evm::send_erc20(client, &token, &to, &amount).await?;
             println!("Transaction hash: {}", tx_hash);
@@ -176,7 +180,7 @@ async fn main() -> Result<()> {
             max_timeout_seconds,
             accepted,
         } => {
-            let ctx = store::load_wallet_context().await?;
+            let ctx = store::load_wallet_context_from(cli.wallet_dotenv.as_deref()).await?;
             // http_provider() validates the RPC's chain ID against the config;
             // the authoritative chain ID then flows into the EIP-712 domain
             let chain_id = evm::http_provider().await?.get_chain_id().await?;

@@ -6,17 +6,23 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
     Key, XChaCha20Poly1305, XNonce,
 };
-use dotenvy::dotenv_override;
 use rand::{rngs::OsRng, RngCore};
 use rpassword::prompt_password;
 use serde::{Deserialize, Serialize};
-use std::{env, fs, path::PathBuf, str::FromStr};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 use zeroize::Zeroize;
 
 use crate::utils::home_dir; // <— fixed module path
 
 const APP_DIR: &str = ".x402wallet";
 const KEYSTORE: &str = "keystore.json";
+const PRIVATE_KEY_ENV: &str = "X402_WALLET_PRIVATE_KEY";
 
 /// Argon2id parameters for NEW keystores: RFC 9106 §4 recommendation for
 /// high-value key material when large memory is unavailable (m = 64 MiB,
@@ -228,14 +234,47 @@ fn normalize_pk(input: &str) -> Result<String> {
     }
 }
 
-async fn load_private_key_hex() -> Result<String> {
-    let _ = dotenv_override();
-    if let Ok(m) = env::var("X402_WALLET_PRIVATE_KEY") {
-        return normalize_pk(&m);
+fn load_dotenv_key(path: &Path) -> Result<String> {
+    let entries = dotenvy::from_path_iter(path)
+        .map_err(|_| anyhow!("Could not open trusted dotenv file {}", path.display()))?;
+    let mut key = None;
+    for entry in entries {
+        // dotenvy's parse error can contain the raw input line, including secrets.
+        let (name, value) = entry.map_err(|_| {
+            anyhow!(
+                "Could not read or parse trusted dotenv file {}",
+                path.display()
+            )
+        })?;
+        if name == PRIVATE_KEY_ENV {
+            key = Some(value);
+        }
     }
-    let mut path = app_path()?;
-    path.push(KEYSTORE);
-    if path.exists() {
+    let key = key.ok_or_else(|| anyhow!("Trusted dotenv file is missing {PRIVATE_KEY_ENV}"))?;
+    normalize_pk(&key)
+}
+
+fn load_default_private_key_hex(env_key: Option<OsString>, path: &Path) -> Result<String> {
+    // Do not create the wallet directory when loading. Treat an unreadable
+    // path as an error rather than mistakenly accepting the environment key.
+    let has_keystore = match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+    if let Some(key) = env_key {
+        if has_keystore {
+            return Err(anyhow!(
+                "Both {PRIVATE_KEY_ENV} and a keystore are present. Unset {PRIVATE_KEY_ENV} \
+                 to use the keystore, or explicitly select a trusted dotenv file."
+            ));
+        }
+        let key = key
+            .into_string()
+            .map_err(|_| anyhow!("{PRIVATE_KEY_ENV} is not valid Unicode"))?;
+        return normalize_pk(&key);
+    }
+    if has_keystore {
         let data = fs::read(path)?;
         let ks: FileKeystore = serde_json::from_slice(&data)?;
         let pass = prompt_password("Unlock keystore passphrase: ")?;
@@ -259,13 +298,36 @@ async fn load_private_key_hex() -> Result<String> {
         return normalize_pk(&s);
     }
     Err(anyhow!(
-        "No private key. Use `x402-wallet wallet-init` or set X402_WALLET_PRIVATE_KEY in .env"
+        "No private key. Use `x402-wallet wallet-init --keystore`, set {PRIVATE_KEY_ENV} \
+         in the process environment, or explicitly select a trusted dotenv file."
     ))
 }
 
+fn load_private_key_hex(
+    dotenv_path: Option<&Path>,
+    load_default: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    match dotenv_path {
+        Some(path) => load_dotenv_key(path),
+        None => load_default(),
+    }
+}
+
 pub async fn load_wallet_context() -> Result<WalletContext> {
-    let pk = load_private_key_hex().await?;
-    let wallet = PrivateKeySigner::from_str(&pk)?;
+    load_wallet_context_from(None).await
+}
+
+/// Loads a wallet from the process environment or keystore, rejecting a conflict.
+/// If a path is supplied, use only that dotenv file as the key source, without
+/// fallback or process environment writes. Pass only trusted files: dotenvy can
+/// interpolate values from the process environment and earlier file entries.
+pub async fn load_wallet_context_from(dotenv_path: Option<&Path>) -> Result<WalletContext> {
+    let pk = load_private_key_hex(dotenv_path, || {
+        let path = home_dir()?.join(APP_DIR).join(KEYSTORE);
+        load_default_private_key_hex(env::var_os(PRIVATE_KEY_ENV), &path)
+    })?;
+    let wallet =
+        PrivateKeySigner::from_str(&pk).map_err(|_| anyhow!("Invalid wallet private key"))?;
     Ok(WalletContext {
         address: wallet.address(),
         wallet,
@@ -275,6 +337,105 @@ pub async fn load_wallet_context() -> Result<WalletContext> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = env::temp_dir().join(format!("x402-store-{:016x}", OsRng.next_u64()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, name: &str, content: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::write(&path, content).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn default_load_uses_only_the_injected_environment_or_keystore() {
+        let dir = TestDir::new();
+        let key = format!("0x{}", "01".repeat(32));
+        dir.write(".env", &format!("{PRIVATE_KEY_ENV}={key}\n"));
+        let path = dir.0.join(APP_DIR).join(KEYSTORE);
+        let err =
+            load_private_key_hex(None, || load_default_private_key_hex(None, &path)).unwrap_err();
+        assert!(err.to_string().contains("No private key"));
+        assert!(!path.parent().unwrap().exists());
+        assert_eq!(
+            load_default_private_key_hex(Some(OsString::from(key.as_str())), &path).unwrap(),
+            key
+        );
+    }
+
+    #[test]
+    fn default_rejects_conflict_before_loading_either_key() {
+        let dir = TestDir::new();
+        let path = dir.write(KEYSTORE, "not keystore JSON");
+        let env_key = OsString::from("invalid private key");
+        let err = load_default_private_key_hex(Some(env_key.clone()), &path).unwrap_err();
+        assert!(err.to_string().contains("and a keystore are present"));
+        assert!(load_default_private_key_hex(None, &path)
+            .unwrap_err()
+            .is::<serde_json::Error>());
+
+        let key = format!("0x{}", "02".repeat(32));
+        let file = dir.write("wallet.env", &format!("{PRIVATE_KEY_ENV}='{key}'\n"));
+        let load_default = || load_default_private_key_hex(Some(env_key), &path);
+        assert_eq!(
+            load_private_key_hex(Some(&file), load_default).unwrap(),
+            key
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_file_supports_interpolation_without_exporting_variables() {
+        let dir = TestDir::new();
+        let helper = format!("X402_STORE_TEST_{:016X}", OsRng.next_u64());
+        let key = format!("0x{}", "03".repeat(32));
+        let file = dir.write(
+            "wallet.env",
+            &format!(
+                "{PRIVATE_KEY_ENV}=unused\n{helper}='{key}'\nexport {PRIVATE_KEY_ENV}=\"${{{helper}}}\"\n"
+            ),
+        );
+        let before = env::var_os(PRIVATE_KEY_ENV);
+        assert!(env::var_os(&helper).is_none());
+        let ctx = load_wallet_context_from(Some(&file)).await.unwrap();
+        assert_eq!(
+            ctx.address,
+            PrivateKeySigner::from_str(&key).unwrap().address()
+        );
+        assert!(env::var_os(&helper).is_none());
+        assert!(env::var_os(PRIVATE_KEY_ENV) == before);
+    }
+
+    #[test]
+    fn explicit_file_errors_never_fall_back_or_expose_raw_lines() {
+        let dir = TestDir::new();
+        let secret = "fake-secret-from-malformed-line";
+        let malformed = dir.write("malformed.env", &format!("{PRIVATE_KEY_ENV}=\"{secret}\n"));
+        let unrelated = dir.write("unrelated.env", "OTHER_KEY=only\n");
+        let missing = dir.0.join("missing.env");
+        for (path, message) in [
+            (malformed, "Could not read or parse"),
+            (unrelated, "missing X402_WALLET_PRIVATE_KEY"),
+            (missing, "Could not open"),
+        ] {
+            let err =
+                load_private_key_hex(Some(&path), || panic!("must not fall back")).unwrap_err();
+            assert!(err.to_string().contains(message));
+            assert!(!format!("{err:?}").contains(secret));
+        }
+    }
 
     #[test]
     fn legacy_keystore_without_params_deserializes_to_legacy_kdf() {

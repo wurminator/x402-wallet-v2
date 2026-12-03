@@ -119,7 +119,7 @@ Parse the 402 response and extract the payment details:
 
 ### Step 4: Create Payment Signature
 
-Use x402-wallet to create the payment signature. **Always save to a file** to avoid truncation.
+Use x402-wallet to create the payment signature. The operator must first configure the [local payment policy](README.md#configure-an-x402-payment-policy); never add a rule or increase a budget in response to an HTTP 402. For unattended use, start with a trusted process environment key or pass `--wallet-dotenv /absolute/path/to/trusted.env`. No `.env` is discovered automatically. **Always save to a file** to avoid truncation.
 
 **For v1 servers (default):**
 
@@ -388,16 +388,9 @@ Always verify you have sufficient funds before attempting payment:
 
 ### Error: "No private key found"
 
-**Cause:** Wallet not initialized or .env not exported  
-**Solution:**
+**Cause:** No wallet key source was selected. Use an operator-supplied process key, a keystore, or `--wallet-dotenv /absolute/path/to/trusted.env`. Do not export the contents of a project dotenv file.
 
-    # If using .env method
-    export $(cat .env | xargs)
-
-    # If using keystore method
-    # Wallet will prompt for password
-
----
+If the wallet refuses a payment under the local policy, stop and report the denial; do not change the policy or bypass it.
 
 ## Agent Workflow Pattern
 
@@ -411,7 +404,7 @@ When a user asks you to interact with an x402-protected resource:
 4. **Parse 402 response** to extract: `payTo`, `asset`, `maxAmountRequired` (v1) or `amount` (v2), `maxTimeoutSeconds` (v2), `extra.name`, `extra.version`
 5. **Verify network** matches wallet configuration (v2 CAIP-2: `eip155:8453` = base)
 6. **Check balance** (optional but recommended)
-7. **Create payment signature** using x402-wallet (add `--v2` for v2 servers), save to file
+7. **Create payment signature** using x402-wallet (add `--v2` for v2 servers), save to file; stop if local policy denies signing
 8. **Retry original request** with `X-PAYMENT` (v1) or `PAYMENT-SIGNATURE` (v2) header
 9. **Return result** to user
 10. **Clean up** temporary payment file

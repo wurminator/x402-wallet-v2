@@ -60,13 +60,15 @@ The binary is at `./target/release/x402-wallet` (add it to your `PATH` if you li
 
 Pick one of two storage modes:
 
-| | `.env` file (default) | Encrypted keystore |
+| | Explicit `.env` file | Encrypted keystore |
 |---|---|---|
 | Command | `x402-wallet wallet-init` | `x402-wallet wallet-init --keystore` |
 | Storage | `X402_WALLET_PRIVATE_KEY` in `./.env` (plaintext) | `~/.x402wallet/keystore.json` (encrypted) |
 | Password prompt | None — works in scripts and agents | Every command prompts for the passphrase |
 | Suitability | Automation, AI agents, testing, minimal funds | Manual/interactive use only |
 Both modes ask `Create new private key (y/N)?` — `y` generates a fresh key, `N` imports an existing one (`0x…` or bare hex, input hidden). The wallet address is printed on success.
+
+For commands that use a key, pass `--wallet-dotenv /absolute/path/to/trusted.env` to use that file exclusively. The CLI no longer discovers `.env` files. Without the flag it uses an existing `X402_WALLET_PRIVATE_KEY` process variable **or** the keystore and rejects having both. `wallet-init --dotenv PATH` still selects where initialization writes a plaintext key.
 
 ### Fund the wallet
 
@@ -79,6 +81,25 @@ Alternatively, import an existing key with minimal funds during `wallet-init`.
 ## Usage
 
 For smooth agent operation, give the LLM context: reference [wallet.md](wallet.md) for detailed instructions and [resource-list.md](resource-list.md) for the list of payable resources.
+
+### Configure an x402 payment policy
+
+Before using `create-payment`, create `~/.x402wallet/payment-policy.json` in your trusted wallet directory. The file is a JSON array with one rule per wallet address, chain ID and token contract. For example (replace all illustrative addresses with independently verified ones):
+
+```json
+[
+  {
+    "wallet": "0x1111111111111111111111111111111111111111",
+    "chain_id": 84532,
+    "token": "0x2222222222222222222222222222222222222222",
+    "recipients": ["0x3333333333333333333333333333333333333333"],
+    "max_per_payment": "10000",
+    "budget": "50000"
+  }
+]
+```
+
+Limits are decimal strings in the token's smallest units. The budget counts all reservations for that wallet, chain and token, shared across approved recipients. It persists across processes. A reservation is charged before signing and is not refunded automatically, even if signing, submission or settlement fails. To grant more spending room, edit the budget as an operator; do not delete the ledger. Missing policy, unapproved payments and insufficient budget all prevent signing. Keep the wallet directory and key under a trusted operator or service account: this policy does not sandbox a caller that can edit the files or read the key. It applies to x402 signing, not to the manual `send-eth` and `send-erc20` commands.
 
 ### Pay for an x402-protected API (v1, default)
 
@@ -246,7 +267,7 @@ The provider verifies that the RPC's chain ID matches the configured network on 
 
 The CLI is designed for LLM coding agents (Claude Code, Gemini Code Assist, …):
 
-- Agents **must use the `.env` method** — they cannot answer keystore passphrase prompts
+- For automation, explicitly select a trusted dotenv file with `--wallet-dotenv`, or provide the process variable through a trusted secret store. Keep the key and payment policy out of untrusted project directories.
 - `balance` and `create-payment` print bare values (script-friendly); transfers print a labeled transaction hash
 - Give the agent [wallet.md](wallet.md) as usage context and [resource-list.md](resource-list.md) as its list of payable resources
 
@@ -257,8 +278,8 @@ Typical flow: agent hits a 402 → parses `accepts[0]` from the response → run
 | Problem | Fix |
 |---------|-----|
 | `RPC chain ID mismatch` | `config-set --network <name>` with the matching network, or set a correct `--rpc` |
-| `No private key` | Run `wallet-init`, or set `X402_WALLET_PRIVATE_KEY` in `.env` |
-| `Unlock keystore passphrase:` blocks script/agent | Delete `~/.x402wallet/keystore.json` and re-run `wallet-init` (`.env` mode) |
+| `No private key` | Initialize a keystore, set the process variable, or pass `--wallet-dotenv` with a trusted file |
+| `Unlock keystore passphrase:` blocks script/agent | Use `--wallet-dotenv` with a trusted file for automation; keep the keystore intact |
 | `transaction dropped from mempool` | Usually insufficient ETH for gas — check `balance` |
 | Payment authorization rejected | `--token-name`/`--token-version` must match the 402 response `extra` fields exactly |
 
