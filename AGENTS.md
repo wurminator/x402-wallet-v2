@@ -22,7 +22,7 @@ envelope, opt-in via `--v2`). Fork of 0xKoda/x402-wallet, published as
 - `cargo test` — 7 offline regression tests in `tests/x402_regression.rs`
   (no RPC, no network, no funds). Run after any change to `src/x402.rs` or
   `src/evm.rs`.
-- `cargo fmt` / `cargo clippy` — CI advisors (`.github/workflows/ci.yml`);
+- `cargo fmt` / `cargo clippy` — CI advisors (`.gitea/workflows/ci.yml`, run by Gitea Actions);
   keep new code clean. CI also smoke-builds on Windows.
 - The payment core is `build_payment()` in `src/x402.rs`, exposed as a
   library via `src/lib.rs` so tests can reach it without a network. Keep it
