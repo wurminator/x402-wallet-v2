@@ -273,6 +273,10 @@ Contributions are welcome!
 
 By contributing, you agree to license your contributions under AGPL-3.0.
 
+### Automated review
+
+This repository runs [Pullfrog](https://pullfrog.com), an AI coding agent in GitHub Actions, on new pull requests. Expect a review comment on your PR; treat it like any other reviewer's feedback. Mention `@pullfrog` in an issue or PR comment to give it a task. Merging stays with the maintainer.
+
 ## License
 
 **AGPL-3.0** — see [LICENSE](LICENSE). This ensures services built on this wallet contribute back by open-sourcing their code; contact the maintainers for commercial licensing options.
